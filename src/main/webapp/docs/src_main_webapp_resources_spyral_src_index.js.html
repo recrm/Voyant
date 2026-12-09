@@ -60,7 +60,8 @@
         <article>
             <pre class="prettyprint source linenums"><code>import {Corpus, Table, Load, Util, Chart, Categories, Analysis} from 'voyant';
 
-import { LLM, LLM_CONFIG, Provider } from './llm.js'
+import * as LLM from './llm_library'
+
 import Notebook from './notebook';
 import Metadata from './metadata';
 
@@ -80,8 +81,6 @@ Util.DataViewer = DataViewer;
  */
 const Spyral = {
 	LLM,
-	LLM_CONFIG,
-	Provider,
 	Notebook,
 	Util,
 	Metadata,
