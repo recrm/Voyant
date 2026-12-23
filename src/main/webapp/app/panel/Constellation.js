@@ -20,7 +20,10 @@ Ext.define('Voyant.panel.Constellation', {
 	alias: 'widget.constellation',
 	statics: {
 		i18n: {
-			corpusTerms: "Embeddings",
+			tokenEmbedding: "Token Embeddings",
+			chunkEmbedding: "Chunk Embeddings",
+			customTextInput: "Insert node text here.",
+			addCustomNode: "Add Custom Node",
 			title: 'Constellation',
 			options: 'Options',
 			selectedTerms: 'Selected Terms',
@@ -28,6 +31,8 @@ Ext.define('Voyant.panel.Constellation', {
 			cutoff: 'Similarity Threshold',
 			numTerms: 'Terms',
 			analysis: 'Analysis',
+			chunkSize: 'Chunk Size',
+			chunkOverlap: 'Chunk Overlap',
 			ca: 'Correspondence Analysis',
 			pca: 'Principal Component Analysis',
 			tsne: 't-SNE',
@@ -42,13 +47,14 @@ Ext.define('Voyant.panel.Constellation', {
 			helpTip: 'Constellation produces a specialized network graph of high frequency terms that are connected by similar word vectors.',
 			loadingModel: 'Loading model',
 			errorLoadingModel: 'Error loading model',
-			creatingEmbeddings: 'Creating vector embeddings'
+			creatingEmbeddings: 'Creating vector embeddings',
+			creatingEdges: "Calculating Edges"
 		},
 		api: {
 			/**
 			 * @memberof Tools.Constellation
 			 * @instance
-			 * @property {String} analysis The type of analysis to perform. Options are: 'ca', 'pca', 'tsne', and 'corpusTerms'.
+			 * @property {String} analysis The type of analysis to perform. Options are: 'ca', 'pca', 'tsne', 'tokenEmbedding' and 'chunkEmbedding'.
 			 */
 			analysis: 'ca',
 
@@ -70,7 +76,7 @@ Ext.define('Voyant.panel.Constellation', {
 			/**
 			 * @memberof Tools.Constellation
 			 * @instance
-			 * @property {Number} dimensions The number of dimensions to render, either 2 or 3.
+			 * @property {Number} dimensions The number of dimensions to render, either 2 or 3. Only used in 'ca', 'pca', and 'tsne'.
 			 * @default
 			 */
 			dimensions: 3,
@@ -78,10 +84,35 @@ Ext.define('Voyant.panel.Constellation', {
 			/**
 			 * @memberof Tools.Constellation
 			 * @instance
-			 * @property {stopList}
+			 * @property {stopList} Stoplist to use for analysis, not used in chunkEmbedding
 			 * @default
 			 */
-			stopList: 'auto'
+			stopList: 'auto',
+
+			/**
+			 * @memberof Tools.Constellation
+			 * @instance
+			 * @property {chunkSize} Approximate number of tokens to include in each chunk during chunkEmbedding.
+			 * @default
+			 */
+			chunkSize: 10,
+
+			/**
+			 * @memberof Tools.Constellation
+			 * @instance
+			 * @property {chunkOverlap} Approximate number of tokens to overlap in each chunk during chunkEmbedding.
+			 * @default
+			 */
+			chunkOverlap: 10,
+
+			/**
+			 * @memberof Tools.Constellation
+			 * @instance
+			 * @property {embeddingModel} Huggingface Embedding model to use for both token and chunk embedding views.
+			 * @default
+			 */
+			embeddingModel: "Xenova/all-MiniLM-L6-v2"
+			// embeddingModel: "Xenova/gte-small"
 		},
 		glyph: 'xf1e0@FontAwesome'
 	},
@@ -91,11 +122,14 @@ Ext.define('Voyant.panel.Constellation', {
 		pcaStore: undefined,
 		tsneStore: undefined,
 		corpusTermsStore: undefined,
+		tokensStore: undefined,
 
 		jsLoaded: false,
 		corpusLoaded: false,
 
 		chartData: undefined,
+
+		modelPipeline: undefined,
 
 		metric: 'cosine',
 		maxStrength: 1000,
@@ -127,6 +161,10 @@ Ext.define('Voyant.panel.Constellation', {
 		this.setCorpusTermsStore(Ext.create('Voyant.data.store.CorpusTerms', {
 			parentPanel: this,
 			listeners: { load: this.handleTerms, scope: this }
+		}));
+		this.setTokensStore(Ext.create('Voyant.data.store.Tokens', {
+			parentPanel: this,
+			listeners: { load: this.handleTokens, scope: this }
 		}));
 
 		Ext.apply(this, {
@@ -180,7 +218,8 @@ Ext.define('Voyant.panel.Constellation', {
 							{text: this.localize('ca'), itemId: 'analysis_ca', group:'analysis', xtype: 'menucheckitem'},
 							{text: this.localize('pca'), itemId: 'analysis_pca', group:'analysis', xtype: 'menucheckitem'},
 							{text: this.localize('tsne'), itemId: 'analysis_tsne', group:'analysis', xtype: 'menucheckitem'},
-							{text: this.localize('corpusTerms'), itemId: 'analysis_corpusTerms', group:'analysis', xtype: 'menucheckitem'}
+							{text: this.localize('tokenEmbedding'), itemId: 'analysis_tokenEmbedding', group:'analysis', xtype: 'menucheckitem'},
+							{text: this.localize('chunkEmbedding'), itemId: 'analysis_chunkEmbedding', group:'analysis', xtype: 'menucheckitem'}
 						],
 						listeners: {
 							render: function(field) {
@@ -190,6 +229,7 @@ Ext.define('Voyant.panel.Constellation', {
 								if (item !== undefined) {
 									var analysis = item.getItemId().split('_')[1];
 									if (analysis !== this.getApiParam('analysis')) {
+										this.doAnalysisChange(analysis);
 										this.setApiParam('analysis', analysis);
 										this.loadFromApis();
 									}
@@ -214,6 +254,53 @@ Ext.define('Voyant.panel.Constellation', {
 						},
 						scope: this
 					}
+				},{
+					xtype: 'slider',
+					fieldLabel: this.localize('chunkSize'),
+					minValue: 1,
+					maxValue: 50,
+					increment: 1,
+					itemId: 'chunkSize',
+					listeners: {
+						render: function(field) {
+							field.setValue(this.getApiParam('chunkSize'));
+						},
+						changecomplete: function(field, newVal) {
+							this.setApiParam('chunkSize', newVal);
+							this.loadFromApis();
+						},
+						scope: this
+					}
+				},{
+					xtype: 'slider',
+					fieldLabel: this.localize('chunkOverlap'),
+					minValue: 0,
+					maxValue: 40,
+					increment: 1,
+					itemId: 'chunkOverlap',
+					listeners: {
+						render: function(field) {
+							field.setValue(this.getApiParam('chunkOverlap'));
+						},
+						changecomplete: function(field, newVal) {
+							this.setApiParam('chunkOverlap', newVal);
+							this.loadFromApis();
+						},
+						scope: this
+					}
+				},{
+					xtype: 'textarea',
+					itemId: 'customTextInput',
+					emptyText: this.localize('customTextInput'),
+					height: 70,
+				},{
+					xtype: 'button',
+					itemId: 'addCustomNode',
+					text: this.localize('addCustomNode'),
+					handler: function() {
+						this.addCustomNode(this.down("#customTextInput").getValue());
+					},
+					scope: this,
 				},{
 					xtype: 'container',
 					html: '<hr style="border: none; border-top: 1px solid #cfcfcf;"/>'
@@ -349,6 +436,9 @@ Ext.define('Voyant.panel.Constellation', {
 				this.getPcaStore().setCorpus(corpus);
 				this.getTsneStore().setCorpus(corpus);
 				this.getCorpusTermsStore().setCorpus(corpus);
+				this.getTokensStore().setCorpus(corpus);
+
+				this.doAnalysisChange(this.getApiParam('analysis'));
 
 				this.setCorpusLoaded(true);
 				if (this.getJsLoaded()) {
@@ -386,6 +476,51 @@ Ext.define('Voyant.panel.Constellation', {
 		})
 
 		this.callParent(arguments);
+	},
+
+	addCustomNode: function(text) {
+		text = (text || '').trim()
+		let chartData = this.getChartData();
+		let modelConfig = this.getModelPipeline();
+		if (!text || !chartData || !modelConfig) {
+			return
+		}
+
+		let me = this;
+
+		let node = {
+			"label": text.substring(0, 20),
+			"id": text.substring(0, 20),
+			"text": text,
+		}
+
+		let button = this.down('#addCustomNode');
+		button.setDisabled(true);
+		Voyant.panel.Constellation.hg.populate_embed_data(modelConfig, [node]).then(vectors => {
+			// Add vector to word
+			node = vectors[0]
+			Voyant.panel.Constellation.constellation.insert_node(node, chartData)
+
+			me.down('#selectedTerms').getStore().add(node)
+			chartData.simulation.alpha(0.5).restart();
+			me.down('#customTextInput').setValue('')
+
+			button.setDisabled(false)
+		})
+	},
+
+	doAnalysisChange: function(analysis) {
+
+		console.log(analysis)
+
+		this.setApiParam('analysis', analysis);
+		const isChunkEmbedding = (analysis === 'chunkEmbedding')
+		this.queryById('chunkSize').setVisible(isChunkEmbedding);
+		this.queryById('chunkOverlap').setVisible(isChunkEmbedding);
+
+		const isEmbedding = (analysis === 'chunkEmbedding' || analysis === 'tokenEmbedding')
+		this.queryById("addCustomNode").setVisible(isEmbedding);
+		this.queryById("customTextInput").setVisible(isEmbedding);
 	},
 
 	initGraph: function(nodes, edges) {
@@ -440,7 +575,6 @@ Ext.define('Voyant.panel.Constellation', {
 		if (!chartData) return;
 
 		chartData.cutoff = this.getMaxStrength();
-		// chartData.connections = this.getMaxConnections();
 
 		Voyant.panel.Constellation.constellation.update_graph(chartData);
 	},
@@ -465,9 +599,16 @@ Ext.define('Voyant.panel.Constellation', {
 			this.getPcaStore().load({
 				params: params
 			});
-		} else if (this.getApiParam("analysis") === "corpusTerms") {
+		} else if (this.getApiParam("analysis") === "tokenEmbedding") {
 			this.getCorpusTermsStore().load({
 				params: params
+			})
+		} else if (this.getApiParam("analysis") === "chunkEmbedding") {
+			let chunk_params = this.getChunkParams();
+			let test = {...params, limit: chunk_params.limit, stopList: false, stripTags: "BLOCKSONLY"}
+
+			this.getTokensStore().load({
+				params: test
 			})
 		} else {
 			console.log(this.getApiParam("analysis"))
@@ -477,29 +618,45 @@ Ext.define('Voyant.panel.Constellation', {
 		}
 	},
 
-	handleTerms: function(store, records) {
-		let tokens = records.map(x => x.getData())
+	getChunkParams: function() {
+		const given_limit = this.getApiParam("limit");
+		const chunkSize = this.getApiParam("chunkSize");
+		const chunkOverlap = this.getApiParam("chunkOverlap");
 
-		let model_input = {};
+		return {
+			limit: given_limit * (chunkSize - Math.round(chunkSize * chunkOverlap / 100)),
+			// Voyant tokenizer includes separators as a token.
+		  // Doubling the requested tokens makes each chunk align closer to what the
+		  // user expects a token should be.
+		  size: chunkSize * 2,
+			overlap: Math.round(chunkOverlap * chunkSize / 100),
+			given_limit: given_limit
+		}
+	},
 
-		tokens.forEach(token => model_input[token.term] = token.term)
-
-		let model_data = {
-			name: "Xenova/gte-small", // TODO: Add model selector.
-			type: "feature-extraction",
-			args: {},
-			runtime_args: {pooling: "mean", normalize: true},
+	generateVectorEmbeddings: function(model_input) {
+		let model_data = this.getModelPipeline();
+		if (model_data === undefined) {
+			model_data = {
+				name: this.getApiParam("embeddingModel"), // TODO: Add model selector.
+				type: "feature-extraction",
+				args: {},
+				runtime_args: {pooling: "mean", normalize: true},
+			}
 		}
 
 		var visParent = this.down('#visParent');
 		visParent.setLoading(this.localize('loadingModel'));
 		Voyant.panel.Constellation.hg.load_embed_model(model_data)
-			.then(() => {
+			.then((output_data) => {
+				this.setModelPipeline(output_data);
+
 				visParent.setLoading(this.localize('creatingEmbeddings'));
 				setTimeout(function() {
-					Voyant.panel.Constellation.hg.populate_embed_data(model_input).then(nodes => {
-						this.handleData(nodes);
+					Voyant.panel.Constellation.hg.populate_embed_data(output_data, model_input).then(nodes => {
+						console.log(nodes.length);
 						visParent.setLoading(false);
+						this.handleData(nodes);
 					})
 				}.bind(this), 10);
 			})
@@ -508,6 +665,56 @@ Ext.define('Voyant.panel.Constellation', {
 				visParent.setLoading(false);
 			});
 	},
+
+	handleTerms: function(store, records) {
+		let tokens = records.map(x => x.getData())
+		let model_input = [];
+		tokens.forEach(token => model_input.push({
+			"label": token.term,
+			"text": token.term,
+		}))
+
+		this.generateVectorEmbeddings(model_input)
+	},
+
+	chunkTokens: function(tokens) {
+		const chunk_params = this.getChunkParams()
+
+		const chunks = [];
+		const step = chunk_params.size - chunk_params.overlap;
+
+		for (let start = 0; start < tokens.length; start += step) {
+			chunks.push(tokens.slice(start, start + chunk_params.size).join(""));
+			if (chunks.length >= chunk_params.given_limit) {
+				// The tokens tool uses "limit" as an approximate for some reason. It frequently returns
+				// more tokens than we ask for. So we are just going to stop processing once our maximum
+				// is reached.
+				break;
+			}
+		}
+
+		console.log("chunks", chunk_params.limit, chunk_params.given_limit, chunks.length)
+
+		return chunks;
+	},
+
+	handleTokens: function(store, records) {
+		let tokens = records.map(x => x.getData().term)
+
+		console.log("server returned", tokens.length, "tokens")
+
+		const chunks = this.chunkTokens(tokens)
+
+		let model_input = [];
+		chunks.forEach(token => model_input.push({
+			"label": token.substring(0, 20),
+			"text": token,
+		}))
+
+		this.generateVectorEmbeddings(model_input)
+	},
+
+
 
 	handleAnalysis: function(store) {
 		var rec = store.getAt(0);
@@ -545,10 +752,15 @@ Ext.define('Voyant.panel.Constellation', {
 		
 		this.down('#selectedTerms').getSearch().store.loadRawData(nodes);
 
-		let edges = Voyant.panel.Constellation.constellation.generate_edges(nodes, Voyant.panel.Constellation.vec.cosine_similarity);
-		
-		this.initGraph(nodes, edges);
-		this.updateGraph();
+		let visParent = this.down('#visParent')
+		visParent.setLoading(this.localize('creatingEdges'));
+		setTimeout(function() {
+			let edges = Voyant.panel.Constellation.constellation.generate_edges(nodes, Voyant.panel.Constellation.vec.cosine_similarity);
+			visParent.setLoading(false);
+
+			this.initGraph(nodes, edges);
+			this.updateGraph();
+		}.bind(this), 10);
 	},
 
 	parseSelection(selection) {

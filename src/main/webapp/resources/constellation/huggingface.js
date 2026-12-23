@@ -1,43 +1,48 @@
 import { pipeline } from "../transformers/transformers-4-3-2.js";
 
-let embed_config = undefined;
-
 export async function load_embed_model(config) {
-  if (embed_config && embed_config.model && embed_config.name === config.name) {
-    return true
+  if (config.model !== undefined) {
+    return config
   }
 
+  console.log("loading model", config)
+
   const model = await pipeline(config.type, config.name, config.args);
-  embed_config = {...config, model}
+  return {...config, model}
 }
 
 
-export async function process_embed_data(data) {
-  if (embed_config === undefined) {
+export async function process_embed_data(embed_config, data, batchSize=32) {
+  if (embed_config.model === undefined) {
     return false;
   }
 
-  const embeddings = await embed_config.model(data, embed_config.runtime_args);
-
+  // Process in batches
   let output = []
-  data.forEach((text, index) => {
-    output.push(Array.from(embeddings[index].data))
-  })
+
+  for (let i = 0; i < data.length; i += batchSize) {
+    const batch = data.slice(i, i + batchSize);
+    const embeddings = await embed_config.model(batch, embed_config.runtime_args);
+
+    batch.forEach((text, index) => {
+      output.push(Array.from(embeddings[index].data))
+    })
+  }
 
   return output
 }
 
 
-export async function populate_embed_data(words, max_dims) {
+export async function populate_embed_data(embed_config, words, max_dims) {
   let labels = [],
       data = [];
 
-  for (let [key, value] of Object.entries(words)) {
-    labels.push(key);
-    data.push(value);
-  }
+  words.forEach(word => {
+    labels.push(word.label);
+    data.push(word.text);
+  });
 
-  const embeddings = await process_embed_data(data);
+  const embeddings = await process_embed_data(embed_config, data);
   let nodes = [];
 
   labels.forEach((label, index) => {
@@ -51,6 +56,7 @@ export async function populate_embed_data(words, max_dims) {
       id: label,
       label: label,
       vector: v,
+      text: data[index]
     })
   });
 

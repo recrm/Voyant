@@ -5,7 +5,7 @@ export let update_selection_list = chart.update_selection_list;
 export let init_graph = chart.init_graph;
 
 
-export function insert_node(id, label, vector, chart_data) {
+export function insert_node(node, chart_data) {
   /**
    * Inserts a new node into the visualization.
    * id - Unique id for the node
@@ -14,36 +14,44 @@ export function insert_node(id, label, vector, chart_data) {
    * chart_data - Chart data object to append new node to.
    */
 
+  console.log("inserting", node)
+
   // First test to see if the node already exists.
-  const node = vec.get_from_array(id, chart_data.nodes);
-  if (node !== false) {
-    return node;
+  const old_node = vec.get_from_array(node.id, chart_data.nodes);
+  if (old_node !== false) {
+    return old_node;
   }
 
-  let custom_node = {
-      id: id,
-      label: label,
-      vector: vector,
-      alt: [],
-      inserted: true
-    }
+  node.inserted = true
+  node.alt = []
 
-  for (let node of chart_data.nodes) {
+  let new_edges = []
+
+  for (let new_node of chart_data.nodes) {
     let edge = {
-      "source": custom_node,
-      "target": node,
-      "sim": chart_data.metric(custom_node.vector, node.vector),
+      "source": node,
+      "target": new_node,
+      "sim": chart_data.metric(node.vector, new_node.vector),
     }
 
     chart_data.edges.push(edge);
+    new_edges.push(edge);
   }
+
+  new_edges.sort((x, y) => {
+    return x.sim - y.sim
+  })
+
+  console.log(new_edges)
 
   chart_data.edges.sort((x, y) => {
     return x.sim - y.sim
   });
 
-  chart_data.nodes.push(custom_node);
-  return custom_node;
+  console.log(chart_data.edges)
+
+  chart_data.nodes.push(node);
+  return node;
 }
 
 
